@@ -1,0 +1,15 @@
+# Private or generated: the engine checkout, your game files, keys, signing and builds
+/local/
+/nx18/
+*.xci
+*.nsp
+*.nsz
+*.xcz
+*.keys
+*.ipa
+*.app/
+*.mobileprovision
+*.p12
+.DS_Store
+._*
+__pycache__/

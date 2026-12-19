@@ -1,0 +1,13 @@
+diff --git a/dm/host/Makefile b/dm/host/Makefile
+index bba15958..2830620a 100644
+--- a/dm/host/Makefile
++++ b/dm/host/Makefile
+@@ -117,7 +117,7 @@ MENU_SDK := $(shell xcrun --show-sdk-path 2>/dev/null)
+ MENU_LIBS = -L$(MENU_SDK)/usr/lib/swift -framework SwiftUI -framework Combine -framework PDFKit   # PDFKit: Manual & documents' PDFs (GameDocumentsViewer.swift)
+ $(MENU_OBJ): $(MENU_SWIFT) $(MENU_H) Makefile ../mac/min_os.mk
+ 	@mkdir -p $(dir $@)
+-	xcrun swiftc -c -wmo -O -g -swift-version 6 -parse-as-library -sdk $(MENU_SDK) -target arm64-apple-macos$(MACOS_MIN) -module-name DmGameMenu -module-cache-path gen/menu/cache -import-objc-header ../mac/GameMenuMac-Bridging.h -o $@ $(MENU_SWIFT)
++	xcrun swiftc -c -wmo -O -g -swift-version 6 -parse-as-library -sdk $(MENU_SDK) -plugin-path $(shell xcode-select -p)/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins -target arm64-apple-macos$(MACOS_MIN) -module-name DmGameMenu -module-cache-path gen/menu/cache -import-objc-header ../mac/GameMenuMac-Bridging.h -o $@ $(MENU_SWIFT)
+ .PHONY: game_menu
+ game_menu: $(MENU_OBJ)
+ ifneq ($(filter ../%,$(filter-out ../gfx/%,$(HOST_SRC))),)

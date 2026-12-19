@@ -1,0 +1,13 @@
+diff --git a/dm/host/hle_fpslock.c b/dm/host/hle_fpslock.c
+index f6248a0c..78564d63 100644
+--- a/dm/host/hle_fpslock.c
++++ b/dm/host/hle_fpslock.c
+@@ -62,6 +62,8 @@ static const lock_t k_locks[] = {
+     // this row the game keeps 30 fps at the right speed (the simulation at 60 and the regulator at 30: match clock as at 30). The game asks for present interval 2
+     // (BaseDisplaySettings.PresentInterval), which the profile's present_interval display ignores
+     { "a48c0de3bc353efa0e4d359bde05ef24", "FIFA frame regulator", 0xda20e38, 0x8, FPS_F64, 2, 0 },
++    // EA SPORTS FC 27 1.8c.cab1 (v262144): the same object at [main+0xda19e38]; main+0x5d4a7b0 sets its two rates (the one fmov v1.2d, #30.0; stur q1, [x9, #8] in main)
++    { "fb81983aa1cc3a2e97402497e2ca6528", "FIFA frame regulator", 0xda19e38, 0x8, FPS_F64, 2, 0 },
+ };
+ #define NLOCKS ((int)(sizeof k_locks / sizeof k_locks[0]))
+ 

@@ -1,0 +1,141 @@
+diff --git a/dm/gfx/nvn/dmsh_chain.h b/dm/gfx/nvn/dmsh_chain.h
+index 7e802a17..69e7a1e8 100644
+--- a/dm/gfx/nvn/dmsh_chain.h
++++ b/dm/gfx/nvn/dmsh_chain.h
+@@ -1,3 +1,3 @@
+ // Generated file (dm/gfx/tools/dmsh_chain.py --header): the B shader library translation chain version this source tree expects (default options), one for every game;
+ // the host loads only <library dir>/b-<V>/. Run dmsh_chain.py --header after changing the chain's tools and commit this file with the change
+-#define DMSH_CHAIN "d3bd483e954f"
++#define DMSH_CHAIN "f3cb378e99d9"
+diff --git a/dm/gfx/tools/dmsh_chain.lock b/dm/gfx/tools/dmsh_chain.lock
+index a75d0f50..8c8ab229 100644
+--- a/dm/gfx/tools/dmsh_chain.lock
++++ b/dm/gfx/tools/dmsh_chain.lock
+@@ -1,7 +1,7 @@
+ # Translation chain tool fingerprints (written by tool_lock.py --update-lock; regenerate after changing tools and commit it).
+ # metal_<sdk>: one line per tested Xcode, any of which the build takes (tool_lock.py)
+-dmsh_xlate	1c80f673c681605d
+-xlate_source	985ed295d3e1867b
++dmsh_xlate	4ba9a6558c869783
++xlate_source	30bb3878cf13b60c
+ spirv-cross	76fd1e6829745948
+ metal_macosx	Apple metal version 32023.925 (metalfe-32023.925.10)	Xcode 27.3
+ metal_macosx	Apple metal version 32023.922 (metalfe-32023.922.4)	Xcode 27.2
+diff --git a/dm/third_party/ryujinx/README.md b/dm/third_party/ryujinx/README.md
+index 2166a03d..fa263a19 100644
+--- a/dm/third_party/ryujinx/README.md
++++ b/dm/third_party/ryujinx/README.md
+@@ -36,6 +36,7 @@ Three projects from Ryujinx 1.3.2: `Ryujinx.Graphics.Shader`, `Ryujinx.Common` a
+ 
+ - `Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessLocalMemory.cs` (new), run from `Optimizer.cs` before `GlobalToStorage` in shaders with local memory: a buffer-texture fetch whose handle is reloaded from a fixed thread-local word takes the `c[2]` words (or two ORed) that every store reaching the reload agrees on (NXNative `fb7c1a308`). See [Buffer-texture handles spilled to thread-local memory](../../../docs/reference/shaders.md#buffer-texture-handles-spilled-to-thread-local-memory).
+ - `Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs` (`CanHoldBaseAddress`, `GtsContext.HasEmbeddedConstants`): an embedded `c[1]` word is never a storage-buffer base (NXNative `fb7c1a308`). See [Embedded shader constants treated as storage-buffer addresses](../../../docs/reference/shaders.md#embedded-shader-constants-treated-as-storage-buffer-addresses).
++- The same file, `FindUniqueBaseAddressCb`: when an address is the sum of two constant buffer terms, only the one taken as the base is replaced by its handle's words; a `row << 4` byte offset from a constant buffer keeps its shift. See [A storage buffer offset that looks like a constant buffer handle](../../../docs/reference/shaders.md#a-storage-buffer-offset-that-looks-like-a-constant-buffer-handle).
+ - `Ryujinx.Graphics.Shader/Instructions/InstEmit.cs` (`Sam`, `Ram`), `IntermediateRepresentation/Instruction.cs`, `Decoders/Decoder.cs`, `Translation/FeatureFlags.cs` (`SampleMask`) and `Translation/Optimizations/SampleMask.cs` (new), run from `Optimizer.cs`: Maxwell SAM / RAM are markers, and a zero-gradient cube comparison between them samples at explicit LOD 0 and keeps its own lane's result (NXNative `fb7c1a308`). See [Zero-gradient cube comparisons between SAM and RAM](../../../docs/reference/shaders.md#zero-gradient-cube-comparisons-between-sam-and-ram).
+ 
+ The shader translation tool in `dm/gfx/tools/dmsh_xlate` references them to translate the original Switch shaders to SPIR-V.
+diff --git a/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs b/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+index ace0d5ce..d22da3ad 100644
+--- a/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -2879,15 +2879,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             bool handle1 = TryUnwrapHandle(Utils.FindLastOperation(src1, block), block, out Operand handleCb1);
+             bool handle2 = TryUnwrapHandle(Utils.FindLastOperation(src2, block), block, out Operand handleCb2);
+ 
+-            if (handle1)
+-            {
+-                src1 = handleCb1;
+-            }
+-
+-            if (handle2)
+-            {
+-                src2 = handleCb2;
+-            }
++            // Only the operand taken as the base is replaced by its handle's words. The other one is a byte offset and keeps its shift: NVN shaders index a storage buffer of 16-byte
++            // rows with a constant buffer's row number (row << 4), which looks the same, and the offset lost its << 4 (EA SPORTS FC 27's skinning read the row's flags from elsewhere)
++            Operand base1 = handle1 ? handleCb1 : src1;
++            Operand base2 = handle2 ? handleCb2 : src2;
+ 
+             // If we have two possible results, we give preference to the ones from
+             // the driver reserved constant buffer, as those are the ones that
+@@ -2903,13 +2898,13 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             // NVN2's push constants (c[24]) hold addresses too: PRAGMATA's compute shaders add an offset from c1 to a buffer entry the game pushed (push block 1), and the c1
+             // operand, the shader's own constants, was taken for the base (its first word, 8): the buffer had no slot and the shader did not load
+             // An embedded c1 word is a literal (CanHoldBaseAddress): the other operand is the base, so an address in no binding reaches the pool lookup (upstream NXNative fb7c1a308)
+-            if (CanHoldBaseAddress(gtsContext, src1) && (!CanHoldBaseAddress(gtsContext, src2) ||
+-                (IsAddressCb(src1.GetCbufSlot()) && !IsAddressCb(src2.GetCbufSlot()))))
++            if (CanHoldBaseAddress(gtsContext, base1) && (!CanHoldBaseAddress(gtsContext, base2) ||
++                (IsAddressCb(base1.GetCbufSlot()) && !IsAddressCb(base2.GetCbufSlot()))))
+             {
+-                return GetBaseAddressCbWithOffset(gtsContext, src1, src2, constOffset, handle1);
++                return GetBaseAddressCbWithOffset(gtsContext, base1, src2, constOffset, handle1);
+             }
+ 
+-            return GetBaseAddressCbWithOffset(gtsContext, src2, src1, constOffset, handle2);
++            return GetBaseAddressCbWithOffset(gtsContext, base2, src1, constOffset, handle2);
+         }
+ 
+         // nxnative: a bindless constant buffer read's address is the handle << 4 (InstEmitAmpere.cs ABindlessConstant, the low word: the handle's low word << 4). When the
+diff --git a/dm/tools/tests/test_global_memory.py b/dm/tools/tests/test_global_memory.py
+index 861da423..ac30324a 100644
+--- a/dm/tools/tests/test_global_memory.py
++++ b/dm/tools/tests/test_global_memory.py
+@@ -197,6 +197,28 @@ class GlobalMemory(unittest.TestCase):
+             bad = [f'word {i}: {g:#x}, want {w:#x}' for i, (g, w) in enumerate(zip(got, want)) if g != w]
+             self.assertEqual((len(got), bad), (1024, []))
+ 
++    def test_row_offset_from_constant_buffer(self):
++        """LDG from a storage buffer's address plus a row number from another constant buffer, row << 4 (16-byte rows): the offset keeps its shift. The handle form of a bindless constant
++        buffer (handle << 4) looks the same, and the row was taken for one: the read went to byte `row`, not 16 * row (EA SPORTS FC 27's skinning shaders)"""
++        base = encoder()
++        def ldc(r, off, slot=0): return base('Ldc') | (4 << 48) | (slot << 36) | (off << 20) | (7 << 16) | (255 << 8) | r
++        ops = [ldc(2, 0x140), ldc(3, 0x144), ldc(10, 0, slot=3), base('Mov32i') | (4 << 20) | (7 << 16) | (15 << 12) | 11,
++               base('Shl') | (11 << 20) | (7 << 16) | (10 << 8) | 10,
++               base('Iadd') | (1 << 47) | (10 << 20) | (7 << 16) | (2 << 8) | 2, base('Iadd') | (1 << 43) | (255 << 20) | (7 << 16) | (3 << 8) | 3,
++               base('Ldg') | (4 << 48) | (1 << 45) | (7 << 16) | (2 << 8) | 4,
++               ldc(8, 0x140), ldc(9, 0x144), base('Stg') | (4 << 48) | (1 << 45) | (0x20 << 20) | (7 << 16) | (8 << 8) | 4, base('Exit') | (7 << 16) | 15]
++        words = []
++        for i, o in enumerate(ops): words += [0, o] if i % 3 == 0 else [o]
++        with tempfile.TemporaryDirectory(prefix='dm-global-row-') as tmp:
++            work = Path(tmp)
++            result = self.translate(work, 'row', struct.pack('<%dQ' % len(words), *words))
++            self.assertEqual(result.returncode, 0, result.stderr)
++            res = json.loads((work / 'row.res.json').read_text())
++            self.assertEqual({(b['cb_slot'], b['cb_offset']) for b in res['sbufs']}, {(0, 0x140 // 4)}, res['sbufs'])
++            msl = work / 'row.metal'
++            subprocess.run([str(SPIRV_CROSS), *XC, str(work / 'row.spv'), '--output', str(msl)], check=True)
++            self.assertRegex(msl.read_text(), r'cp_c3\)\._m0\[0\]\.x\) << 4')
++
+     def test_unsupported_cas_forms_fail(self):
+         # The 64-bit form, bits 50..51 set, an odd Rb and RZ: no compiled form has them, so translation stops rather than guess
+         with tempfile.TemporaryDirectory(prefix='dm-global-cas-reject-') as tmp:
+diff --git a/docs/agents/symptoms.md b/docs/agents/symptoms.md
+index cdb2816a..9f3b30da 100644
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -1608,6 +1608,7 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - whatever a shader writes through a pointer it read from memory never happens. The build summary counted `Failed to find storage buffer for global memory operation "Store"`, and the shader's MSL had a store function with an empty body. In Donkey Kong Bananza the tunnel's walls and floor were black and only the loose rocks drew. → [Global memory at an address loaded from memory](../reference/shaders.md#global-memory-at-an-address-loaded-from-memory)
+ - GPU-driven geometry never draws: its indirect draw records keep count 0 and its visibility buffer stays clear, although the culling compute runs every frame. A persistent culling kernel takes its work items (its work counter passes the item count) and writes nothing. Its build notes do not say `traced to no storage buffer`: the loads are traced, to a storage buffer the address is in on only some paths. In PRAGMATA the title's Earth and Moon and the intro's ship and cockpit were black. → [Global memory at a storage buffer's address on some paths only](../reference/shaders.md#global-memory-at-a-storage-buffers-address-on-some-paths-only)
+ - an NVN2 shader that reads a constant buffer through a bindless handle (`cx[UR][offset]`) gets a dummy buffer or zeros, with `[RED] shader <key>: the buffer address the game pushed at c[24] + 0x… is 0x1800830776a28, in no memory pool: bound to a dummy buffer` (an "address" of 49 bits, with a small number in its top bits). → [Bindless constant buffer handles in the hardware's layout](../reference/shaders.md#bindless-constant-buffer-handles-in-the-hardwares-layout)
++- in EA SPORTS FC 27 one or both players of the match preview lost head, arms and legs (the kit and boots were right); the missing parts stood in the middle of the stage, or filled the picture as a huge skin-coloured surface in the pre-match scenes. Which player broke changed from run to run. No `[RED]` line, and every buffer the game wrote was right. → [A storage buffer offset that looks like a constant buffer handle](../reference/shaders.md#a-storage-buffer-offset-that-looks-like-a-constant-buffer-handle)
+ - a raw load reads 0 when its pointer names a pool left out of the raw table. Upstream: Ocarina of Time's eight culling task shaders then loop 134,217,727 times on two zero range ends, an isolated GPU hang (PR #1585's diagnosis). → [Raw global memory through a pointer read when the draw is bound](../reference/shaders.md#raw-global-memory-through-a-pointer-read-when-the-draw-is-bound)
+ - a pass whose shaders read memory through loaded addresses takes several milliseconds on the GPU for little work. `[gpuprof]` names the pass, and its shaders' build notes say `Global memory operation "Load" traced to no storage buffer`. Ocarina of Time's foliage mesh shader `73dc0b90c4082e43` (`Foliage.Product.110`, 135 such reads) took 10.9 ms of a 683x384 frame; 2,241 of the game's shaders (vertex, compute, fragment and mesh) have such a lookup, some hundreds of them. → [Raw global memory lookups that start from their last entry](../reference/shaders.md#raw-global-memory-lookups-that-start-from-their-last-entry)
+ - a pipeline whose shader reads memory through loaded addresses takes seconds to compile on a cold Metal cache, and the GPU waits at its first draw (Native mesh pipelines compiled at their first draw); its library is large for its MSL. Ocarina of Time's foliage mesh shader `3439aaa071d868ae` makes 141 raw accesses; its pipeline took 1.9 s on an M2 Air, and the route's 54 task / mesh pipelines 25 s at the first start. → [Raw global lookups built once for every call](../reference/shaders.md#raw-global-lookups-built-once-for-every-call)
+diff --git a/docs/reference/shaders.md b/docs/reference/shaders.md
+index 8a89e7ce..bd0e9bfc 100644
+--- a/docs/reference/shaders.md
++++ b/docs/reference/shaders.md
+@@ -2440,6 +2440,14 @@ The 2026-11-28 check ran every distinct instruction word of eight built Switch 2
+ - **Open:** a read past the handle's size returns what lies there; the hardware returns 0.
+ - **Found on:** PRAGMATA (`0400C76024710000`).
+ 
++### A storage buffer offset that looks like a constant buffer handle
++
++- **Symptom:** in EA SPORTS FC 27 one or both players of the match preview lost head, arms and legs (the kit and boots were right); the missing parts stood in the middle of the stage, or filled the picture as a huge skin-coloured surface in the pre-match scenes. Which player broke changed from run to run. No `[RED]` line, and every buffer the game wrote was right.
++- **Cause:** the skinning shaders (`54c82a51ef7d042a`, `18e431dc02e5aaf9`) read a flags word from a storage buffer of 16-byte rows at `base + (row << 4)`, with the row number in a constant buffer. `GlobalToStorage.FindUniqueBaseAddressCb` unwrapped both operands of the address add with `TryUnwrapHandle` ([Bindless constant buffer handles in the hardware's layout](#bindless-constant-buffer-handles-in-the-hardwares-layout)), which takes any `constant buffer word << 4` for a handle. The base was still chosen right, but the offset passed on was the bare row number: the shader read byte 6837 instead of 109,392. What lay there (a bone matrix of another object) decided whether the previous frame's bone rows were skipped, so a player was skinned with the wrong bones or not depending on the data.
++- **Fix:** general, in the translator: only the operand taken as the base is replaced by its handle's words; the other one keeps its shift.
++- **Check:** `dm/tools/tests/test_global_memory.py` `test_row_offset_from_constant_buffer` fails with the translator before this change.
++- **Found on:** EA SPORTS FC 27 (`0100C49025D3E000`), 1.8c.cab1.
++
+ ### Raw global memory through a pointer read when the draw is bound
+ 
+ - **Symptom:** a raw load reads 0 when its pointer names a pool left out of the raw table. Upstream: Ocarina of Time's eight culling task shaders then loop 134,217,727 times on two zero range ends, an isolated GPU hang (PR #1585's diagnosis).
